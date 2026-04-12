@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bloco de Notas</title>
+  <style>
+    html, body { margin: 0; height: 100%; font-family: Arial, sans-serif; }
+    * { box-sizing: border-box; }
+    #app { height: 100%; display: grid; grid-template-rows: 44px 1fr; }
+    .topbar { border-bottom: 1px solid #ececec; display: flex; align-items: center; gap: 8px; padding: 8px 10px; }
+    .tab { border: 1px solid #ddd; background: #fff; border-radius: 6px; height: 28px; padding: 0 10px; cursor: pointer; }
+    .tab.active { background: #f1f1f1; font-weight: bold; }
+    .main { display: grid; grid-template-columns: 260px 280px 1fr; height: 100%; }
+    .col { border-right: 1px solid #ececec; display: flex; flex-direction: column; min-width: 0; }
+    .col-header { height: 46px; border-bottom: 1px solid #f0f0f0; display: flex; justify-content: space-between; align-items: center; padding: 0 10px; }
+    .col-title { font-size: 13px; text-transform: uppercase; letter-spacing: .2px; color: #666; font-weight: bold; }
+    .list { flex: 1; overflow: auto; padding: 8px; }
+    .item { display: flex; align-items: center; gap: 4px; height: 30px; border-radius: 6px; padding: 0 8px; cursor: pointer; }
+    .item.active { background: #f0f0f0; }
+    .label { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+    .btn { border: 1px solid #ddd; border-radius: 6px; background: #fff; cursor: pointer; height: 28px; min-width: 28px; }
+    .ghost { border: none; background: transparent; color: #888; cursor: pointer; }
+    .editor { min-width: 0; display: flex; flex-direction: column; }
+    .editor-title { height: 46px; border-bottom: 1px solid #f0f0f0; padding: 0 16px; display: flex; align-items: center; font-weight: bold; }
+    .editor-body { padding: 16px 28px 24px; overflow: auto; flex: 1; }
+    .input, textarea, select { border: 1px solid #ddd; border-radius: 6px; padding: 6px 8px; font-family: Arial, sans-serif; }
+    textarea { width: 100%; min-height: 320px; resize: vertical; }
+    .empty { color: #aaa; font-size: 13px; padding: 10px; }
+    .picker { padding: 8px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; border-bottom: 1px solid #f3f3f3; }
+    .type-btn { border: 1px solid #e3e3e3; border-radius: 8px; background: #fff; text-align: left; padding: 8px 10px; cursor: pointer; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { border-bottom: 1px solid #eee; padding: 6px; text-align: left; }
+    .help { padding: 18px; overflow: auto; }
+    .category-box { border: 1px solid #eee; border-radius: 8px; padding: 10px; margin-bottom: 12px; }
+  </style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+(() => {
+  const STORAGE_KEY = 'bloco_notas_v3';
+  const DAYS = ['Dom','Seg','Ter','Qua','Qui','Sex','Sáb'];
+  const NOTE_TYPES = [
+    { type: 'agenda', icon: '📅', label: 'Agenda' },
+    { type: 'lista', icon: '☑️', label: 'Lista' },
+    { type: 'nota', icon: '📝', label: 'Nota' },
+    { type: 'tabela', icon: '🗂️', label: 'Tabela' },
+    { type: 'tracker', icon: '📊', label: 'Tracker' },
+  ];
+  const CATEGORIES = ['Livro', 'Série', 'Filme', 'Mangá', 'Curso', 'Outro'];
+  const CAT_UNITS = { Livro: 'capítulos', Série: 'episódios', Filme: 'filme', Mangá: 'capítulos', Curso: 'aulas', Outro: 'itens' };
+
+  const seed = {
+    folders: [
+      { id: 1, parentId: null, name: 'Pessoal' },
+      { id: 2, parentId: null, name: 'Trabalho' },
+      { id: 3, parentId: 1, name: 'Leituras' }
+    ],
+    notes: [
+      { id: 1, folderId: 1, title: 'Rascunho', type: 'nota', content: 'Esta é uma nota de texto simples.' },
+      { id: 2, folderId: 1, title: 'Compras', type: 'lista', items: [{ id: 10, text: 'Pão', done: true }, { id: 11, text: 'Leite', done: false }] },
+      { id: 3, folderId: 2, title: 'Orçamento', type: 'tabela', cols: ['Item', 'Qtd', 'Valor'], rows: [['Notebook', '1', 'R$ 3.500']] },
+      { id: 4, folderId: 3, title: 'Progresso', type: 'tracker', items: [{ id: 20, name: 'Duna', category: 'Livro', total: 47, current: 23, unit: 'capítulos' }] },
+      { id: 5, folderId: 1, title: 'Agenda', type: 'agenda', events: [{ id: 30, day: 1, time: '09:00', text: 'Reunião de equipe' }] }
+    ]
+  };
+
+  let uidCounter = 400;
+  const uid = () => ++uidCounter;
+
+  const persisted = (() => {
+    try { return JSON.parse(localStorage.getItem(STORAGE_KEY)); }
+    catch { return null; }
+  })();
+
+  const state = {
+    folders: persisted?.folders || seed.folders,
+    notes: persisted?.notes || seed.notes,
+    folderId: (persisted?.folders || seed.folders)[0]?.id || null,
+    noteId: (persisted?.notes || seed.notes)[0]?.id || null,
+    renamingFolder: null,
+    renamingNote: null,
+    showPicker: false,
+    tab: 'notas',
+    expanded: { 1: true, 2: true, 3: true }
+  };
+
+  function save() { localStorage.setItem(STORAGE_KEY, JSON.stringify({ folders: state.folders, notes: state.notes })); }
+  function setState(patch) { Object.assign(state, patch); save(); render(); }
+
+  function defaultData(type) {
+    if (type === 'nota') return { content: '' };
+    if (type === 'lista') return { items: [] };
+    if (type === 'tabela') return { cols: ['Coluna 1', 'Coluna 2'], rows: [] };
+    if (type === 'tracker') return { items: [] };
+    if (type === 'agenda') return { events: [] };
+    return {};
+  }
+
+  function descendants(id) {
+    const result = [id], queue = [id];
+    while (queue.length) {
+      const cur = queue.shift();
+      const childIds = state.folders.filter(f => f.parentId === cur).map(f => f.id);
+      result.push(...childIds);
+      queue.push(...childIds);
+    }
+    return result;
+  }
+
+  function downloadBackup() {
+    const data = { version: 3, date: new Date().toISOString(), folders: state.folders, notes: state.notes };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `bloco-notas-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function restoreBackup(file) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(reader.result);
+        if (!parsed.folders || !parsed.notes) throw new Error('inválido');
+        state.folders = parsed.folders;
+        state.notes = parsed.notes;
+        state.folderId = parsed.folders[0]?.id || null;
+        state.noteId = parsed.notes[0]?.id || null;
+        save();
+        render();
+        alert('Backup restaurado.');
+      } catch {
+        alert('Arquivo de backup inválido.');
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  function renderFolderNode(folder, depth = 0) {
+    const children = state.folders.filter(f => f.parentId === folder.id);
+    const hasChildren = children.length > 0;
+    const row = document.createElement('div');
+    row.className = 'item' + (state.folderId === folder.id ? ' active' : '');
+    row.style.paddingLeft = `${12 + depth * 14}px`;
+    row.onclick = () => {
+      state.folderId = folder.id;
+      state.noteId = state.notes.find(n => n.folderId === folder.id)?.id || null;
+      state.showPicker = false;
+      render();
+    };
+
+    const arrow = document.createElement('span');
+    arrow.style.width = '12px';
+    arrow.style.color = '#bbb';
+    arrow.textContent = hasChildren ? (state.expanded[folder.id] ? '▾' : '▸') : '';
+    arrow.onclick = (e) => { e.stopPropagation(); if (hasChildren) { state.expanded[folder.id] = !state.expanded[folder.id]; render(); } };
+    row.appendChild(arrow);
+
+    if (state.renamingFolder === folder.id) {
+      const input = document.createElement('input');
+      input.className = 'input';
+      input.value = folder.name;
+      input.style.flex = '1';
+      input.onblur = () => {
+        folder.name = input.value.trim() || folder.name;
+        state.renamingFolder = null;
+        save();
+        render();
+      };
+      row.appendChild(input);
+      setTimeout(() => input.focus(), 0);
+    } else {
+      const icon = document.createElement('span'); icon.textContent = '📁'; row.appendChild(icon);
+      const label = document.createElement('span'); label.className = 'label'; label.textContent = folder.name;
+      label.ondblclick = (e) => { e.stopPropagation(); state.renamingFolder = folder.id; render(); };
+      row.appendChild(label);
+      const add = document.createElement('button'); add.className = 'ghost'; add.textContent = '+';
+      add.onclick = (e) => { e.stopPropagation(); const f = { id: uid(), parentId: folder.id, name: 'Nova pasta' }; state.folders.push(f); state.folderId = f.id; state.noteId = null; state.renamingFolder = f.id; save(); render(); };
+      row.appendChild(add);
+      const del = document.createElement('button'); del.className = 'ghost'; del.textContent = '✕';
+      del.onclick = (e) => { e.stopPropagation(); const ids = descendants(folder.id); state.folders = state.folders.filter(f => !ids.includes(f.id)); state.notes = state.notes.filter(n => !ids.includes(n.folderId)); state.folderId = state.folders[0]?.id || null; state.noteId = null; save(); render(); };
+      row.appendChild(del);
+    }
+
+    const wrap = document.createElement('div');
+    wrap.appendChild(row);
+    if (hasChildren && state.expanded[folder.id]) children.forEach(c => wrap.appendChild(renderFolderNode(c, depth + 1)));
+    return wrap;
+  }
+
+  function renderEditor(editorBody, note) {
+    if (!note) { const empty = document.createElement('div'); empty.className = 'empty'; empty.style.marginTop = '80px'; empty.textContent = 'Selecione ou crie uma nota'; editorBody.appendChild(empty); return; }
+    const title = document.createElement('div'); title.className = 'editor-title';
+    title.textContent = `${NOTE_TYPES.find(t => t.type === note.type)?.icon || ''} ${note.title}`;
+    editorBody.appendChild(title);
+
+    const body = document.createElement('div'); body.className = 'editor-body'; editorBody.appendChild(body);
+
+    if (note.type === 'nota') {
+      const t = document.createElement('textarea'); t.value = note.content || '';
+      t.oninput = () => { note.content = t.value; save(); };
+      body.appendChild(t);
+    }
+
+    if (note.type === 'lista') {
+      note.items.forEach(item => {
+        const row = document.createElement('div'); row.style.display = 'flex'; row.style.gap = '8px'; row.style.marginBottom = '8px';
+        const chk = document.createElement('input'); chk.type = 'checkbox'; chk.checked = item.done;
+        chk.onchange = () => { item.done = chk.checked; save(); };
+        const txt = document.createElement('input'); txt.className = 'input'; txt.style.flex = '1'; txt.value = item.text;
+        txt.oninput = () => { item.text = txt.value; save(); };
+        const del = document.createElement('button'); del.className = 'ghost'; del.textContent = '✕';
+        del.onclick = () => { note.items = note.items.filter(i => i.id !== item.id); save(); render(); };
+        row.append(chk, txt, del); body.appendChild(row);
+      });
+      const addRow = document.createElement('div'); addRow.style.display = 'flex'; addRow.style.gap = '8px';
+      const draft = document.createElement('input'); draft.className = 'input'; draft.style.flex = '1'; draft.placeholder = 'Novo item...';
+      const add = document.createElement('button'); add.className = 'btn'; add.textContent = '+';
+      add.onclick = () => { if (!draft.value.trim()) return; note.items.push({ id: uid(), text: draft.value.trim(), done: false }); save(); render(); };
+      addRow.append(draft, add); body.appendChild(addRow);
+    }
+
+    if (note.type === 'tabela') {
+      const table = document.createElement('table');
+      const thead = document.createElement('thead'); const thr = document.createElement('tr');
+      note.cols.forEach((col, ci) => {
+        const th = document.createElement('th'); const inp = document.createElement('input'); inp.className = 'input'; inp.value = col;
+        inp.oninput = () => { note.cols[ci] = inp.value; save(); }; th.appendChild(inp); thr.appendChild(th);
+      });
+      const thAdd = document.createElement('th'); const addCol = document.createElement('button'); addCol.className = 'btn'; addCol.textContent = '+';
+      addCol.onclick = () => { note.cols.push(`Col ${note.cols.length + 1}`); note.rows.forEach(r => r.push('')); save(); render(); };
+      thAdd.appendChild(addCol); thr.appendChild(thAdd); thead.appendChild(thr); table.appendChild(thead);
+      const tb = document.createElement('tbody');
+      note.rows.forEach((row, ri) => {
+        const tr = document.createElement('tr');
+        row.forEach((cell, ci) => {
+          const td = document.createElement('td'); const inp = document.createElement('input'); inp.className = 'input'; inp.value = cell;
+          inp.oninput = () => { note.rows[ri][ci] = inp.value; save(); }; td.appendChild(inp); tr.appendChild(td);
+        });
+        const tdDel = document.createElement('td'); const del = document.createElement('button'); del.className = 'ghost'; del.textContent = '✕';
+        del.onclick = () => { note.rows.splice(ri, 1); save(); render(); }; tdDel.appendChild(del); tr.appendChild(tdDel);
+        tb.appendChild(tr);
+      });
+      table.appendChild(tb);
+      body.appendChild(table);
+      const addRow = document.createElement('button'); addRow.className = 'btn'; addRow.style.marginTop = '10px'; addRow.textContent = '+ Linha';
+      addRow.onclick = () => { note.rows.push(note.cols.map(() => '')); save(); render(); };
+      body.appendChild(addRow);
+    }
+
+    if (note.type === 'tracker') {
+      const grouped = {};
+      note.items.forEach(i => { (grouped[i.category] ||= []).push(i); });
+      Object.keys(grouped).sort().forEach(cat => {
+        const box = document.createElement('div'); box.className = 'category-box';
+        const h = document.createElement('div'); h.textContent = cat; h.style.fontWeight = 'bold'; h.style.marginBottom = '8px'; box.appendChild(h);
+        grouped[cat].forEach(item => {
+          const pct = item.total > 0 ? Math.min(100, Math.round((item.current / item.total) * 100)) : 0;
+          const r1 = document.createElement('div'); r1.style.display = 'flex'; r1.style.gap = '8px'; r1.style.marginBottom = '6px';
+          const name = document.createElement('input'); name.className = 'input'; name.style.flex = '1'; name.value = item.name;
+          name.oninput = () => { item.name = name.value; save(); };
+          const p = document.createElement('span'); p.textContent = pct + '%'; p.style.fontSize = '12px'; p.style.paddingTop = '8px';
+          const del = document.createElement('button'); del.className = 'ghost'; del.textContent = '✕'; del.onclick = () => { note.items = note.items.filter(x => x.id !== item.id); save(); render(); };
+          r1.append(name, p, del);
+          const r2 = document.createElement('div'); r2.style.display = 'flex'; r2.style.gap = '8px';
+          const cur = document.createElement('input'); cur.type = 'number'; cur.className = 'input'; cur.value = item.current;
+          cur.oninput = () => { item.current = parseInt(cur.value) || 0; save(); };
+          const total = document.createElement('input'); total.type = 'number'; total.className = 'input'; total.value = item.total;
+          total.oninput = () => { item.total = parseInt(total.value) || 1; save(); };
+          const unit = document.createElement('span'); unit.textContent = item.unit; unit.style.paddingTop = '8px'; unit.style.fontSize = '12px';
+          r2.append(cur, total, unit);
+          box.append(r1, r2);
+        });
+        body.appendChild(box);
+      });
+
+      const add = document.createElement('div'); add.className = 'category-box'; add.style.display = 'flex'; add.style.flexWrap = 'wrap'; add.style.gap = '8px';
+      const name = document.createElement('input'); name.className = 'input'; name.placeholder = 'Título'; name.style.flex = '1';
+      const category = document.createElement('select'); category.className = 'input'; CATEGORIES.forEach(c => { const o = document.createElement('option'); o.value = c; o.textContent = c; category.appendChild(o); });
+      const current = document.createElement('input'); current.type = 'number'; current.className = 'input'; current.placeholder = 'Atual';
+      const total = document.createElement('input'); total.type = 'number'; total.className = 'input'; total.placeholder = 'Total';
+      const btn = document.createElement('button'); btn.className = 'btn'; btn.textContent = 'Adicionar';
+      btn.onclick = () => {
+        if (!name.value.trim() || !total.value) return;
+        note.items.push({ id: uid(), name: name.value.trim(), category: category.value, current: parseInt(current.value) || 0, total: parseInt(total.value) || 1, unit: CAT_UNITS[category.value] || 'itens' });
+        save(); render();
+      };
+      add.append(name, category, current, total, btn);
+      body.appendChild(add);
+    }
+
+    if (note.type === 'agenda') {
+      note.events.sort((a, b) => a.day - b.day || a.time.localeCompare(b.time));
+      note.events.forEach(ev => {
+        const row = document.createElement('div'); row.style.display = 'flex'; row.style.gap = '8px'; row.style.marginBottom = '8px';
+        const when = document.createElement('span'); when.style.minWidth = '90px'; when.style.paddingTop = '8px'; when.textContent = `${DAYS[ev.day]} ${ev.time}`;
+        const text = document.createElement('input'); text.className = 'input'; text.style.flex = '1'; text.value = ev.text;
+        text.oninput = () => { ev.text = text.value; save(); };
+        const del = document.createElement('button'); del.className = 'ghost'; del.textContent = '✕'; del.onclick = () => { note.events = note.events.filter(x => x.id !== ev.id); save(); render(); };
+        row.append(when, text, del); body.appendChild(row);
+      });
+      const add = document.createElement('div'); add.style.display = 'flex'; add.style.gap = '8px';
+      const day = document.createElement('select'); day.className = 'input'; DAYS.forEach((d,i)=>{const o=document.createElement('option'); o.value=i; o.textContent=d; day.appendChild(o);});
+      const time = document.createElement('input'); time.className = 'input'; time.type = 'time'; time.value = '09:00';
+      const text = document.createElement('input'); text.className = 'input'; text.style.flex = '1'; text.placeholder = 'Novo evento';
+      const btn = document.createElement('button'); btn.className = 'btn'; btn.textContent = '+';
+      btn.onclick = () => { if (!text.value.trim()) return; note.events.push({ id: uid(), day: parseInt(day.value), time: time.value, text: text.value.trim() }); save(); render(); };
+      add.append(day, time, text, btn); body.appendChild(add);
+    }
+  }
+
+  function render() {
+    const app = document.getElementById('app');
+    app.innerHTML = '';
+
+    const topbar = document.createElement('div'); topbar.className = 'topbar';
+    const tabNotas = document.createElement('button'); tabNotas.className = 'tab' + (state.tab === 'notas' ? ' active' : ''); tabNotas.textContent = 'Notas'; tabNotas.onclick = () => { state.tab = 'notas'; render(); };
+    const tabAjuda = document.createElement('button'); tabAjuda.className = 'tab' + (state.tab === 'ajuda' ? ' active' : ''); tabAjuda.textContent = 'Ajuda'; tabAjuda.onclick = () => { state.tab = 'ajuda'; render(); };
+    topbar.append(tabNotas, tabAjuda);
+    app.appendChild(topbar);
+
+    if (state.tab === 'ajuda') {
+      const help = document.createElement('div'); help.className = 'help';
+      help.innerHTML = `
+        <h2 style="margin-top:0">Ajuda do Bloco de Notas</h2>
+        <ul>
+          <li>Pastas: use <b>+</b> para criar e duplo clique para renomear.</li>
+          <li>Notas: clique em <b>+</b> para criar. As opções aparecem em ordem alfabética.</li>
+          <li>Tracker: os itens ficam separados por categoria.</li>
+        </ul>
+        <h3>Backup / Drive</h3>
+        <p>Baixe um backup JSON e envie para o Google Drive (ou outro drive).</p>
+      `;
+      const row = document.createElement('div'); row.style.display = 'flex'; row.style.gap = '8px';
+      const b1 = document.createElement('button'); b1.className = 'btn'; b1.textContent = 'Baixar backup'; b1.onclick = downloadBackup;
+      const b2 = document.createElement('button'); b2.className = 'btn'; b2.textContent = 'Restaurar backup';
+      const file = document.createElement('input'); file.type = 'file'; file.accept = 'application/json'; file.style.display = 'none';
+      b2.onclick = () => file.click();
+      file.onchange = () => file.files[0] && restoreBackup(file.files[0]);
+      row.append(b1, b2, file);
+      help.appendChild(row);
+      app.appendChild(help);
+      return;
+    }
+
+    const main = document.createElement('div'); main.className = 'main';
+
+    const colFolders = document.createElement('div'); colFolders.className = 'col';
+    const hf = document.createElement('div'); hf.className = 'col-header';
+    hf.innerHTML = '<span class="col-title">Pastas</span>';
+    const addRoot = document.createElement('button'); addRoot.className = 'btn'; addRoot.textContent = '+';
+    addRoot.onclick = () => { const f = { id: uid(), parentId: null, name: 'Nova pasta' }; state.folders.push(f); state.folderId = f.id; state.noteId = null; state.renamingFolder = f.id; save(); render(); };
+    hf.appendChild(addRoot); colFolders.appendChild(hf);
+    const foldersList = document.createElement('div'); foldersList.className = 'list';
+    state.folders.filter(f => f.parentId === null).forEach(f => foldersList.appendChild(renderFolderNode(f, 0)));
+    colFolders.appendChild(foldersList);
+
+    const colNotes = document.createElement('div'); colNotes.className = 'col';
+    const hn = document.createElement('div'); hn.className = 'col-header'; hn.innerHTML = '<span class="col-title">Notas</span>';
+    const addNoteBtn = document.createElement('button'); addNoteBtn.className = 'btn'; addNoteBtn.textContent = '+';
+    addNoteBtn.onclick = () => { state.showPicker = !state.showPicker; render(); };
+    hn.appendChild(addNoteBtn); colNotes.appendChild(hn);
+
+    if (state.showPicker) {
+      const picker = document.createElement('div'); picker.className = 'picker';
+      [...NOTE_TYPES].sort((a,b)=>a.label.localeCompare(b.label)).forEach(t => {
+        const b = document.createElement('button'); b.className = 'type-btn'; b.textContent = `${t.icon} ${t.label}`;
+        b.onclick = () => { const n = { id: uid(), folderId: state.folderId, title: 'Nova nota', type: t.type, ...defaultData(t.type) }; state.notes.push(n); state.noteId = n.id; state.renamingNote = n.id; state.showPicker = false; save(); render(); };
+        picker.appendChild(b);
+      });
+      colNotes.appendChild(picker);
+    }
+
+    const notesList = document.createElement('div'); notesList.className = 'list';
+    const folderNotes = state.notes.filter(n => n.folderId === state.folderId);
+    if (!folderNotes.length && !state.showPicker) { const e = document.createElement('div'); e.className = 'empty'; e.textContent = 'Nenhuma nota'; notesList.appendChild(e); }
+    folderNotes.forEach(n => {
+      const row = document.createElement('div'); row.className = 'item' + (state.noteId === n.id ? ' active' : '');
+      row.onclick = () => { state.noteId = n.id; state.showPicker = false; render(); };
+      if (state.renamingNote === n.id) {
+        const input = document.createElement('input'); input.className = 'input'; input.style.flex = '1'; input.value = n.title;
+        input.onblur = () => { n.title = input.value.trim() || n.title; state.renamingNote = null; save(); render(); };
+        row.appendChild(input); setTimeout(() => input.focus(), 0);
+      } else {
+        const icon = document.createElement('span'); icon.textContent = NOTE_TYPES.find(t => t.type === n.type)?.icon || '•';
+        const label = document.createElement('span'); label.className = 'label'; label.textContent = n.title; label.ondblclick = (e) => { e.stopPropagation(); state.renamingNote = n.id; render(); };
+        const del = document.createElement('button'); del.className = 'ghost'; del.textContent = '✕'; del.onclick = (e) => { e.stopPropagation(); state.notes = state.notes.filter(x => x.id !== n.id); state.noteId = folderNotes.find(x => x.id !== n.id)?.id || null; save(); render(); };
+        row.append(icon, label, del);
+      }
+      notesList.appendChild(row);
+    });
+    colNotes.appendChild(notesList);
+
+    const editor = document.createElement('div'); editor.className = 'editor';
+    renderEditor(editor, state.notes.find(n => n.id === state.noteId) || null);
+
+    main.append(colFolders, colNotes, editor);
+    app.appendChild(main);
+  }
+
+  render();
+})();
+</script>
+</body>
+</html>
